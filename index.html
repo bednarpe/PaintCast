@@ -1,0 +1,972 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>PaintCast - Image Composition</title>
+<style>
+    html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        --rotation-scale: 1;
+        overflow: hidden;
+        background: #fff;
+        font-family: sans-serif;
+        user-select: none;
+    }
+    #stage {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        transform-origin: center center;
+    }
+    body.rotate-90 #stage { transform: rotate(90deg) scale(var(--rotation-scale, 1)); }
+    body.rotate-180 #stage { transform: rotate(180deg); }
+    body.rotate-270 #stage { transform: rotate(270deg) scale(var(--rotation-scale, 1)); }
+    /*noinspection CssUnusedSymbol*/
+    .layer {
+        position: absolute;
+        left: 0;
+        top: 0;
+        transform-origin: 0 0;
+        pointer-events: auto;
+        overflow: hidden;
+        will-change: transform;
+        backface-visibility: hidden;
+        -webkit-backface-visibility: hidden;
+        transform-style: flat;
+    }
+    .layer canvas {
+        display: block;
+        pointer-events: auto;
+        backface-visibility: hidden;
+        -webkit-backface-visibility: hidden;
+    }
+    .layer.selected canvas {
+        outline: 1px solid #000;
+    }
+    /*noinspection CssUnusedSymbol*/
+    .handle {
+        position: absolute;
+        width: 14px;
+        height: 14px;
+        border-radius: 50%;
+        background: #000;
+        border: 2px solid #fff;
+        transform: translate(-50%, -50%);
+        cursor: grab;
+        z-index: 10000;
+        box-sizing: border-box;
+    }
+    /*noinspection CssUnusedSymbol*/
+    .handle:active { cursor: grabbing; }
+    #hint {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%);
+        color: #999;
+        font-size: 24px;
+        pointer-events: none;
+        text-align: center;
+    }
+    /*noinspection CssUnusedSymbol*/
+    #hint.hidden { display: none; }
+    #help-icon {
+        position: absolute;
+        left: 10px;
+        bottom: 10px;
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        background: rgba(0,0,0,0.55);
+        color: #fff;
+        font-size: 18px;
+        font-weight: bold;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: help;
+        z-index: 20000;
+        user-select: none;
+    }
+    #rotate-icon {
+        position: absolute;
+        left: 46px;
+        bottom: 10px;
+        width: 28px;
+        height: 28px;
+        border: 0;
+        border-radius: 50%;
+        background: rgba(0,0,0,0.55);
+        color: #fff;
+        font-size: 18px;
+        font-weight: bold;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        z-index: 20000;
+        user-select: none;
+        padding: 0;
+    }
+    #rotate-icon::after {
+        content: attr(data-angle);
+        position: absolute;
+        right: -5px;
+        top: -5px;
+        min-width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: #fff;
+        color: #000;
+        font-size: 9px;
+        line-height: 14px;
+        text-align: center;
+        padding: 0 2px;
+        box-sizing: border-box;
+        display: none;
+    }
+    #rotate-icon[data-angle]:not([data-angle=""])::after { display: block; }
+    #info {
+        position: absolute;
+        left: 10px;
+        bottom: 48px;
+        color: #666;
+        font-size: 12px;
+        pointer-events: none;
+        background: rgba(255,255,255,0.9);
+        padding: 8px 12px;
+        border-radius: 4px;
+        line-height: 1.6;
+        box-shadow: 0 2px 8px rgba(0,0,0,0.15);
+        opacity: 0;
+        transition: opacity 0.15s ease;
+        z-index: 20000;
+    }
+    #help-icon:hover + #info { opacity: 1; }
+    #project-indicator {
+        position: absolute;
+        left: 12px;
+        top: 8px;
+        font-size: 28px;
+        font-weight: bold;
+        color: #888;
+        z-index: 20000;
+        user-select: none;
+        pointer-events: none;
+        font-family: monospace;
+    }
+    #blackout {
+        position: fixed;
+        inset: 0;
+        background: #000;
+        display: none;
+        z-index: 19990;
+        pointer-events: none;
+    }
+    body.blackout #blackout { display: block; }
+    body.blackout #project-indicator { display: none; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div id="blackout" aria-hidden="true"></div>
+<div id="project-indicator">1</div>
+<div id="hint">Drop an image here</div>
+<div id="help-icon" title="Help">?</div>
+<div id="info">
+    Drop image: add layer (overlay copies active transform)<br>
+    Click: select &nbsp;|&nbsp; Drag image: move &nbsp;|&nbsp; Wheel: zoom<br>
+    Drag corner handles: skew/deform &nbsp;|&nbsp; ↑/↓: change layer order<br>
+    R: rotate 15° (Shift+R: -15°) &nbsp;|&nbsp; Del/X: remove &nbsp;|&nbsp; Esc: deselect<br>
+    B: blackout &nbsp;|&nbsp; 0-9: switch project
+</div>
+<button id="rotate-icon" title="Rotate cast view" aria-label="Rotate cast view" type="button">&#8635;</button>
+<svg width="0" height="0" style="position:absolute"></svg>
+<script>
+(function(){
+    const stage = document.getElementById('stage');
+    const hint = document.getElementById('hint');
+    const rotateIcon = document.getElementById('rotate-icon');
+    const layers = []; // {img, el, canvas, corners:[{x,y},...], w, h}
+    let selected = null;
+    let blackout = false;
+    const query = new URLSearchParams(window.location.search);
+    const outputMode = query.has('cast');
+    const ROTATIONS = [0, 90, 180, 270];
+    let viewRotation = normalizeRotation(query.get('cast') || query.get('rotate') || '0');
+    let currentRotationScale = 1;
+    const handleEls = []; // 4 handle elements (reused)
+
+    applyViewRotation(false);
+
+    // Create 4 handles
+    for (let i=0;i<4;i++){
+        const h = document.createElement('div');
+        h.className = 'handle';
+        h.dataset.idx = String(i);
+        h.style.display = 'none';
+        stage.appendChild(h);
+        handleEls.push(h);
+        attachHandleDrag(h, i);
+    }
+
+    function updateHint(){
+        hint.classList.toggle('hidden', layers.length>0);
+    }
+
+    function normalizeRotation(value){
+        const n = parseInt(value, 10);
+        if (n === 90 || n === 180 || n === 270) return n;
+        return 0;
+    }
+
+    function setViewRotation(next, updateUrl){
+        viewRotation = normalizeRotation(next);
+        applyViewRotation(updateUrl);
+    }
+
+    function applyViewRotation(updateUrl){
+        for (const angle of ROTATIONS){
+            if (angle) document.body.classList.remove('rotate-' + angle);
+        }
+        if (viewRotation) document.body.classList.add('rotate-' + viewRotation);
+        const sideways = viewRotation === 90 || viewRotation === 270;
+        const scale = sideways
+            ? Math.min(window.innerWidth / window.innerHeight, window.innerHeight / window.innerWidth)
+            : 1;
+        currentRotationScale = scale;
+        document.documentElement.style.setProperty('--rotation-scale', String(scale));
+        rotateIcon.dataset.angle = viewRotation ? String(viewRotation) : '';
+        rotateIcon.title = 'Rotate cast view: ' + viewRotation + ' degrees';
+        rotateIcon.setAttribute('aria-label', rotateIcon.title);
+        if (updateUrl && window.history && window.history.replaceState){
+            const params = new URLSearchParams(window.location.search);
+            if (outputMode) params.set('cast', String(viewRotation));
+            else if (viewRotation) params.set('rotate', String(viewRotation));
+            else params.delete('rotate');
+            const qs = params.toString();
+            window.history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : '') + window.location.hash);
+        }
+    }
+
+    function clientToStagePoint(clientX, clientY){
+        if (!viewRotation) return {x: clientX, y: clientY};
+        const cx = window.innerWidth / 2;
+        const cy = window.innerHeight / 2;
+        const x = (clientX - cx) / currentRotationScale;
+        const y = (clientY - cy) / currentRotationScale;
+        const angle = -viewRotation * Math.PI / 180;
+        const cosA = Math.cos(angle);
+        const sinA = Math.sin(angle);
+        return {
+            x: cx + x*cosA - y*sinA,
+            y: cy + x*sinA + y*cosA
+        };
+    }
+
+    rotateIcon.addEventListener('click', e=>{
+        e.preventDefault();
+        const idx = ROTATIONS.indexOf(viewRotation);
+        setViewRotation(ROTATIONS[(idx + 1) % ROTATIONS.length], true);
+    });
+
+    function solve(A, B){
+        const n = B.length;
+        // Augment
+        const M = A.map((row,i)=>row.concat([B[i]]));
+        for (let i=0;i<n;i++){
+            // pivot
+            let max = i;
+            for (let k=i+1;k<n;k++) if (Math.abs(M[k][i])>Math.abs(M[max][i])) max=k;
+            [M[i],M[max]] = [M[max],M[i]];
+            const piv = M[i][i];
+            if (Math.abs(piv)<1e-12) continue;
+            for (let j=i;j<=n;j++) M[i][j]/=piv;
+            for (let k=0;k<n;k++){
+                if (k===i) continue;
+                const f = M[k][i];
+                for (let j=i;j<=n;j++) M[k][j]-=f*M[i][j];
+            }
+        }
+        return M.map(r=>r[n]);
+    }
+
+    function hideHandles(){
+        for (const h of handleEls) h.style.display='none';
+    }
+
+    function select(layer){
+        if (selected) selected.el.classList.remove('selected');
+        selected = layer;
+        if (layer){
+            layer.el.classList.add('selected');
+            // Use applyTransformScaled (the real renderer) — applyTransform uses unit-square
+            // computeProjective which is wrong for our actual w x h canvas and was leaving
+            // a stale/incorrect transform on the element, causing huge artifact shapes when
+            // the layer was re-selected.
+            applyTransformScaled(layer);
+            // bring handles to top by re-appending
+            for (const h of handleEls) stage.appendChild(h);
+        } else hideHandles();
+    }
+
+    function initialCorners(w, h){
+        // Fit image proportionally into viewport
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const scale = Math.min(vw/w, vh/h) * 0.95;
+        const sw = w*scale, sh = h*scale;
+        const x = (vw - sw)/2, y = (vh - sh)/2;
+        return [
+            {x:x,    y:y},
+            {x:x+sw, y:y},
+            {x:x+sw, y:y+sh},
+            {x:x,    y:y+sh}
+        ];
+    }
+
+    const STORAGE_PREFIX = 'paintcast.state.v1';
+    const ACTIVE_PROJECT_KEY = 'paintcast.activeProject';
+    let currentProject = 1;
+    const projectIndicator = document.getElementById('project-indicator');
+    function storageKeyFor(n){ return STORAGE_PREFIX + '.p' + n; }
+    let restoring = false;
+    let saveTimer = null;
+    let lastSaveAt = 0;
+    const SAVE_INTERVAL_MS = 80;
+    function scheduleSave(){
+        if (restoring) return;
+        if (saveTimer) return;
+        const wait = Math.max(0, SAVE_INTERVAL_MS - (Date.now() - lastSaveAt));
+        saveTimer = setTimeout(()=>{
+            saveTimer = null;
+            lastSaveAt = Date.now();
+            saveState();
+        }, wait);
+    }
+
+    // ------------------------------------------------------------------
+    // IndexedDB-backed blob store for image data URLs.
+    // localStorage's ~5MB per-origin quota is easily exceeded by a few
+    // images encoded as data URLs, which previously caused saves to fail
+    // silently — the user would set up a project, switch away and come
+    // back to find it empty. IndexedDB typically gives hundreds of MB.
+    // We keep tiny metadata (corners, blob ids) in localStorage and the
+    // heavy blobs in IDB; loads from localStorage still work as a
+    // fallback for legacy data.
+    // ------------------------------------------------------------------
+    const IDB_NAME = 'paintcast';
+    const IDB_STORE = 'blobs';
+    let idbPromise = null;
+    function openIdb(){
+        if (idbPromise) return idbPromise;
+        idbPromise = new Promise((resolve, reject)=>{
+            if (!window.indexedDB){ reject(new Error('no indexedDB')); return; }
+            const req = indexedDB.open(IDB_NAME, 1);
+            req.onupgradeneeded = ()=>{
+                const db = req.result;
+                if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+            };
+            req.onsuccess = ()=>resolve(req.result);
+            req.onerror = ()=>reject(req.error);
+        });
+        return idbPromise;
+    }
+    function idbPut(key, value){
+        return openIdb().then(db=>new Promise((resolve,reject)=>{
+            const tx = db.transaction(IDB_STORE, 'readwrite');
+            tx.objectStore(IDB_STORE).put(value, key);
+            tx.oncomplete = ()=>resolve();
+            tx.onerror = ()=>reject(tx.error);
+            tx.onabort = ()=>reject(tx.error);
+        }));
+    }
+    function idbGet(key){
+        return openIdb().then(db=>new Promise((resolve,reject)=>{
+            const tx = db.transaction(IDB_STORE, 'readonly');
+            const req = tx.objectStore(IDB_STORE).get(key);
+            req.onsuccess = ()=>resolve(req.result);
+            req.onerror = ()=>reject(req.error);
+        }));
+    }
+    // Hash a data URL to a stable short id so identical images share storage.
+    function hashString(str){
+        let h = 0x811c9dc5;
+        for (let i=0;i<str.length;i++){
+            h ^= str.charCodeAt(i);
+            h = (h + ((h<<1) + (h<<4) + (h<<7) + (h<<8) + (h<<24))) >>> 0;
+        }
+        return h.toString(16) + '_' + str.length.toString();
+    }
+    let lastSaveError = null;
+    // Ensure each layer's image blob is persisted in IndexedDB and the layer
+    // has a stable `blobId`. Runs asynchronously and is fire-and-forget per layer;
+    // a follow-up saveState will pick up the assigned blobId once available.
+    function ensureBlobIds(){
+        let anyAssigned = false;
+        const promises = [];
+        for (const l of layers){
+            if (!l.src) continue;
+            if (!l.blobId) l.blobId = hashString(l.src);
+            if (l._blobSaved) continue;
+            const id = l.blobId, src = l.src, layerRef = l;
+            promises.push(idbPut(id, src).then(()=>{ layerRef._blobSaved = true; anyAssigned = true; })
+                .catch(err=>{ console.error('PaintCast: failed to store image blob in IndexedDB', err); }));
+        }
+        if (promises.length){
+            Promise.all(promises).then(()=>{ if (anyAssigned) scheduleSave(); });
+        }
+    }
+    function saveState(){
+        ensureBlobIds();
+        try {
+            const data = {
+                layers: layers.map(l => ({
+                    // Only inline `src` if the blob is not yet persisted in IDB,
+                    // so a refresh right after dropping an image still survives.
+                    src: l._blobSaved ? null : l.src,
+                    blobId: l.blobId || null,
+                    w: l.w,
+                    h: l.h,
+                    corners: l.corners.map(c=>({x:c.x,y:c.y}))
+                })),
+                selectedIndex: selected ? layers.indexOf(selected) : -1
+            };
+            const json = JSON.stringify(data);
+            localStorage.setItem(storageKeyFor(currentProject), json);
+            localStorage.setItem(ACTIVE_PROJECT_KEY, String(currentProject));
+            if (lastSaveError){ lastSaveError = null; updateSaveStatus(null); }
+        } catch(err){
+            // If the metadata-only JSON still overflows localStorage, it almost
+            // always means blobs haven't been moved to IDB yet — try again
+            // without inline `src` (rely solely on blobId).
+            try {
+                const data = {
+                    layers: layers.map(l => ({
+                        src: null,
+                        blobId: l.blobId || (l.src ? hashString(l.src) : null),
+                        w: l.w, h: l.h,
+                        corners: l.corners.map(c=>({x:c.x,y:c.y}))
+                    })),
+                    selectedIndex: selected ? layers.indexOf(selected) : -1
+                };
+                localStorage.setItem(storageKeyFor(currentProject), JSON.stringify(data));
+                localStorage.setItem(ACTIVE_PROJECT_KEY, String(currentProject));
+                if (lastSaveError){ lastSaveError = null; updateSaveStatus(null); }
+            } catch(err2){
+                lastSaveError = err2;
+                updateSaveStatus(err2);
+                console.error('PaintCast: failed to save project', currentProject, err2);
+            }
+        }
+    }
+    function updateSaveStatus(err){
+        let el = document.getElementById('save-status');
+        if (!err){ if (el) el.remove(); return; }
+        if (!el){
+            el = document.createElement('div');
+            el.id = 'save-status';
+            el.style.cssText = 'position:absolute;top:8px;right:12px;z-index:20000;'+
+                'background:#c0392b;color:#fff;padding:6px 10px;border-radius:4px;'+
+                'font-size:12px;max-width:340px;line-height:1.4;'+
+                'box-shadow:0 2px 8px rgba(0,0,0,0.25);';
+            document.body.appendChild(el);
+        }
+        const isQuota = err && (err.name === 'QuotaExceededError' ||
+            err.code === 22 || err.code === 1014 ||
+            /quota/i.test(String(err.message||err)));
+        el.textContent = isQuota
+            ? 'Storage full: project not saved. Remove some images or switch project to free space.'
+            : 'Save failed: ' + (err && err.message || err);
+    }
+    function clearStage(){
+        if (saveTimer){ clearTimeout(saveTimer); saveTimer = null; }
+        select(null);
+        for (const l of layers) stage.removeChild(l.el);
+        layers.length = 0;
+        updateHint();
+    }
+    function switchProject(n){
+        if (n === currentProject) return;
+        // Flush any pending save for previous project synchronously.
+        if (saveTimer){ clearTimeout(saveTimer); saveTimer = null; saveState(); }
+        clearStage();
+        currentProject = n;
+        projectIndicator.textContent = String(n);
+        try { localStorage.setItem(ACTIVE_PROJECT_KEY, String(n)); } catch(_){}
+        loadState();
+    }
+    function setBlackout(enabled){
+        blackout = enabled;
+        document.body.classList.toggle('blackout', blackout);
+    }
+    function loadState(saveAfterLoad = true){
+        let raw;
+        try { raw = localStorage.getItem(storageKeyFor(currentProject)); } catch(_){ return; }
+        if (!raw) return;
+        let data;
+        try { data = JSON.parse(raw); } catch(_){ return; }
+        if (!data || !data.layers || !data.layers.length) return;
+        restoring = true;
+        // Resolve entry sources: prefer inline `src`, else fetch by `blobId` from IDB.
+        const projectAtStart = currentProject;
+        const srcPromises = data.layers.map(entry => {
+            if (entry.src) return Promise.resolve(entry.src);
+            if (entry.blobId) return idbGet(entry.blobId).then(v => v || null).catch(()=>null);
+            return Promise.resolve(null);
+        });
+        Promise.all(srcPromises).then(sources => {
+            // Bail if the user already switched projects while we were waiting.
+            if (projectAtStart !== currentProject){ restoring = false; return; }
+            // Filter out entries whose blob couldn't be retrieved.
+            const valid = [];
+            for (let i=0;i<data.layers.length;i++){
+                if (sources[i]) valid.push({entry: data.layers[i], src: sources[i]});
+            }
+            if (!valid.length){ restoring = false; return; }
+            let remaining = valid.length;
+            // Preserve order by tracking completion per index.
+            const ready = new Array(valid.length);
+            valid.forEach((item, i) => {
+                const img = new Image();
+                img.onload = () => {
+                    ready[i] = {img, src: item.src, corners: item.entry.corners, blobId: item.entry.blobId};
+                    remaining--;
+                    if (remaining === 0) finalize();
+                };
+                img.onerror = () => {
+                    remaining--;
+                    if (remaining === 0) finalize();
+                };
+                img.src = item.src;
+            });
+            function finalize(){
+                if (projectAtStart !== currentProject){ restoring = false; return; }
+                for (const r of ready){
+                    if (!r) continue;
+                    addImage(r.img, r.src, r.corners);
+                    const layer = layers[layers.length-1];
+                    if (r.blobId){ layer.blobId = r.blobId; layer._blobSaved = true; }
+                }
+                restoring = false;
+                const sel = data.selectedIndex;
+                if (sel >= 0 && sel < layers.length) select(layers[sel]);
+                else select(null);
+                if (saveAfterLoad) scheduleSave();
+            }
+        }).catch(err => {
+            console.error('PaintCast: failed to load project', currentProject, err);
+            restoring = false;
+        });
+    }
+
+    function syncStateFromStorage(){
+        let raw;
+        try { raw = localStorage.getItem(storageKeyFor(currentProject)); } catch(_){ return; }
+        if (!raw){
+            clearStage();
+            return;
+        }
+        let data;
+        try { data = JSON.parse(raw); } catch(_){ return; }
+        if (!data || !data.layers || !data.layers.length){
+            clearStage();
+            return;
+        }
+        if (applyMetadataState(data)) return;
+        clearStage();
+        loadState(false);
+    }
+
+    function applyMetadataState(data){
+        if (!data.layers || data.layers.length !== layers.length) return false;
+        for (let i=0;i<data.layers.length;i++){
+            const entry = data.layers[i];
+            const layer = layers[i];
+            const sameBlob = entry.blobId && layer.blobId && entry.blobId === layer.blobId;
+            const sameSrc = entry.src && layer.src && entry.src === layer.src;
+            if (!sameBlob && !sameSrc) return false;
+        }
+        restoring = true;
+        for (let i=0;i<data.layers.length;i++){
+            layers[i].corners = data.layers[i].corners.map(c=>({x:c.x,y:c.y}));
+            refresh(layers[i]);
+        }
+        restoring = false;
+        const sel = data.selectedIndex;
+        if (sel >= 0 && sel < layers.length) select(layers[sel]);
+        else select(null);
+        updateHint();
+        return true;
+    }
+
+    function addImage(img, srcDataUrl, presetCorners){
+        const el = document.createElement('div');
+        el.className = 'layer';
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        // Set element size to 1x1 logical, but the canvas displayed as imgW x imgH
+        // Easier: layer is positioned at (0,0) with dimensions w x h, and matrix3d maps unit-square to corners.
+        // So we need to scale the canvas down to 1x1 in CSS — but matrix3d maps (0,0)->p0, (1,0)->p1 etc only if we set width/height to 1px? 
+        // Simpler: keep canvas at imgW x imgH, but adjust matrix to map (0,0)(w,0)(w,h)(0,h) to corners.
+        canvas.style.width = img.naturalWidth + 'px';
+        canvas.style.height = img.naturalHeight + 'px';
+        // Size the .layer container to match its canvas so overflow:hidden clips any
+        // momentary untransformed render (prevents artifact leakage on compositor reflow).
+        el.style.width = img.naturalWidth + 'px';
+        el.style.height = img.naturalHeight + 'px';
+        el.appendChild(canvas);
+        stage.appendChild(el);
+
+        const layer = {
+            el, canvas, img,
+            src: srcDataUrl || (img.src && img.src.startsWith('data:') ? img.src : null),
+            w: img.naturalWidth,
+            h: img.naturalHeight,
+            corners: null
+        };
+
+        if (presetCorners){
+            layer.corners = presetCorners.map(c=>({x:c.x,y:c.y}));
+        } else if (selected){
+            // copy transformation: use selected's corners
+            layer.corners = selected.corners.map(c=>({x:c.x,y:c.y}));
+        } else {
+            layer.corners = initialCorners(img.naturalWidth, img.naturalHeight);
+        }
+
+        if (!layer.src){
+            try {
+                layer.src = canvas.toDataURL('image/png');
+            } catch(_){ layer.src = null; }
+        }
+
+        // Override computeProjective for actual source square = (0,0)(w,0)(w,h)(0,h)
+        // We'll handle by scaling in solve: map src*[w,h] to dst.
+        layers.push(layer);
+        wireLayerInteractions(layer);
+        select(layer);
+        applyTransformScaled(layer);
+        updateHint();
+        scheduleSave();
+    }
+
+    // Replacement that uses actual source rectangle of size w x h
+    function applyTransformScaled(layer){
+        const m = computeProjectiveSrc(layer.corners, layer.w, layer.h);
+        layer.el.style.transform = 'matrix3d(' + m.join(',') + ')';
+        if (layer === selected){
+            for (let i=0;i<4;i++){
+                handleEls[i].style.display = 'block';
+                handleEls[i].style.left = layer.corners[i].x + 'px';
+                handleEls[i].style.top  = layer.corners[i].y + 'px';
+            }
+            for (const h of handleEls) stage.appendChild(h);
+        }
+    }
+
+    function computeProjectiveSrc(corners, w, h){
+        const src = [[0,0],[w,0],[w,h],[0,h]];
+        const dst = corners;
+        const A = [];
+        const B = [];
+        for (let i=0;i<4;i++){
+            const [x,y] = src[i];
+            const X = dst[i].x, Y = dst[i].y;
+            A.push([x,y,1,0,0,0,-X*x,-X*y]); B.push(X);
+            A.push([0,0,0,x,y,1,-Y*x,-Y*y]); B.push(Y);
+        }
+        const sol = solve(A,B);
+        const [a,b,c,d,e,f,g,h2] = sol;
+        return [
+            a, d, 0, g,
+            b, e, 0, h2,
+            0, 0, 1, 0,
+            c, f, 0, 1
+        ];
+    }
+
+    function refresh(layer){ applyTransformScaled(layer); }
+
+    function wireLayerInteractions(layer){
+        let dragging = false;
+        let lastX=0, lastY=0;
+        let pId=null;
+        const onMove = (e)=>{
+            if (!dragging) return;
+            e.preventDefault();
+            const p = clientToStagePoint(e.clientX, e.clientY);
+            const dx = p.x - lastX;
+            const dy = p.y - lastY;
+            lastX = p.x; lastY = p.y;
+            // Pure translation: preserves convexity, but be defensive anyway.
+            const backup = layer.corners.map(c=>({x:c.x,y:c.y}));
+            for (const c of layer.corners){ c.x+=dx; c.y+=dy; }
+            if (!isTransformSafe(layer.corners, layer.w, layer.h)){
+                layer.corners = backup;
+                return;
+            }
+            refresh(layer);
+            scheduleSave();
+        };
+        const stop = ()=>{
+            if (!dragging) return;
+            dragging=false;
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', stop);
+            window.removeEventListener('pointercancel', stop);
+            try{ if (pId!=null) layer.el.releasePointerCapture(pId); }catch(_){}
+            pId=null;
+        };
+        layer.el.addEventListener('pointerdown', (e)=>{
+            if (e.target.classList.contains('handle')) return;
+            e.preventDefault();
+            select(layer);
+            dragging = true;
+            const p = clientToStagePoint(e.clientX, e.clientY);
+            lastX = p.x; lastY = p.y;
+            pId=e.pointerId;
+            try{ layer.el.setPointerCapture(e.pointerId); }catch(_){}
+            window.addEventListener('pointermove', onMove);
+            window.addEventListener('pointerup', stop);
+            window.addEventListener('pointercancel', stop);
+        });
+
+        // Wheel zoom — scale corners around mouse position
+        layer.el.addEventListener('wheel', (e)=>{
+            if (selected !== layer) select(layer);
+            e.preventDefault();
+            const factor = e.deltaY < 0 ? 1.1 : 1/1.1;
+            const p = clientToStagePoint(e.clientX, e.clientY);
+            const cx = p.x, cy = p.y;
+            const backup = layer.corners.map(c=>({x:c.x,y:c.y}));
+            for (const c of layer.corners){
+                c.x = cx + (c.x - cx)*factor;
+                c.y = cy + (c.y - cy)*factor;
+            }
+            if (!isTransformSafe(layer.corners, layer.w, layer.h)){
+                layer.corners = backup;
+                return;
+            }
+            refresh(layer);
+        }, {passive:false});
+    }
+
+    function isConvexQuad(cs){
+        // corners in order p0,p1,p2,p3 (TL,TR,BR,BL). Check cross product signs along the 4 edges.
+        let sign = 0;
+        for (let i=0;i<4;i++){
+            const a = cs[i], b = cs[(i+1)%4], c = cs[(i+2)%4];
+            const cross = (b.x-a.x)*(c.y-b.y) - (b.y-a.y)*(c.x-b.x);
+            if (Math.abs(cross) < 1e-3) return false; // collinear / near-degenerate
+            const s = cross > 0 ? 1 : -1;
+            if (sign === 0) sign = s;
+            else if (sign !== s) return false; // not convex (self-intersecting / concave)
+        }
+        // Also require minimum area to avoid near-degenerate transforms that explode numerically.
+        const minArea = 100; // px^2
+        const area = Math.abs(
+            (cs[0].x*(cs[1].y-cs[3].y) + cs[1].x*(cs[2].y-cs[0].y) +
+             cs[2].x*(cs[3].y-cs[1].y) + cs[3].x*(cs[0].y-cs[2].y)) / 2
+        );
+        return area >= minArea;
+    }
+
+    // Verify that the projective denominator (g*x + h*y + 1) stays away from 0
+    // across the source rectangle [0,w]x[0,h]. If it crosses 0, the transform
+    // maps part of the canvas to infinity, producing the huge stretched artifacts.
+    function isTransformSafe(corners, w, h){
+        if (!isConvexQuad(corners)) return false;
+        const m = computeProjectiveSrc(corners, w, h);
+        // From applyTransformScaled: matrix3d columns are
+        //   col0=[a,b,0,0]? Actually we built it as:
+        //   [a, d, 0, g,  b, e, 0, h2,  0,0,1,0,  c,f,0,1]
+        // In CSS matrix3d notation indices: g is m[3], h is m[7].
+        const g = m[3], h2 = m[7];
+        const pts = [[0,0],[w,0],[w,h],[0,h], [w/2,h/2]];
+        for (const [x,y] of pts){
+            const denom = g*x + h2*y + 1;
+            if (denom <= 0.05) return false; // too close to singular line
+        }
+        return true;
+    }
+
+    function attachHandleDrag(h, idx){
+        let dragging=false;
+        let activeLayer=null;
+        let pId=null;
+        const onMove = (e)=>{
+            if (!dragging || !activeLayer) return;
+            e.preventDefault();
+            const c = activeLayer.corners[idx];
+            const oldX = c.x, oldY = c.y;
+            const p = clientToStagePoint(e.clientX, e.clientY);
+            c.x = p.x;
+            c.y = p.y;
+            if (!isTransformSafe(activeLayer.corners, activeLayer.w, activeLayer.h)){
+                // Reject move that would create a degenerate / exploding projective transform.
+                c.x = oldX; c.y = oldY;
+                return;
+            }
+            refresh(activeLayer);
+            scheduleSave();
+        };
+        const stop=()=>{
+            if(!dragging) return;
+            dragging=false;
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', stop);
+            window.removeEventListener('pointercancel', stop);
+            try{ if (pId!=null) h.releasePointerCapture(pId); }catch(_){}
+            pId=null; activeLayer=null;
+        };
+        h.addEventListener('pointerdown', (e)=>{
+            if (!selected) return;
+            e.preventDefault();
+            e.stopPropagation();
+            dragging=true;
+            activeLayer=selected;
+            pId=e.pointerId;
+            try{ h.setPointerCapture(e.pointerId); }catch(_){}
+            // Use window-level listeners so fast pointer moves outside the small handle
+            // don't lose the drag (pointer capture alone is unreliable across browsers).
+            window.addEventListener('pointermove', onMove);
+            window.addEventListener('pointerup', stop);
+            window.addEventListener('pointercancel', stop);
+        });
+    }
+
+    // Drag & drop
+    window.addEventListener('dragover', e=>{ e.preventDefault(); });
+    window.addEventListener('drop', e=>{
+        e.preventDefault();
+        const files = e.dataTransfer.files;
+        if (!files || !files.length) return;
+        for (const file of files){
+            if (!file.type.startsWith('image/')) continue;
+            const reader = new FileReader();
+            reader.onload = (ev)=>{
+                const dataUrl = ev.target.result;
+                if (typeof dataUrl !== 'string') return;
+                const img = new Image();
+                img.onload = ()=>{ addImage(img, dataUrl); };
+                img.src = dataUrl;
+            };
+            reader.readAsDataURL(file);
+        }
+    });
+
+    // Keyboard: arrow up/down change layer order, Delete remove
+    window.addEventListener('keydown', e=>{
+        if ((e.key === 'b' || e.key === 'B') && !e.ctrlKey && !e.metaKey && !e.altKey){
+            if (!e.repeat) setBlackout(!blackout);
+            e.preventDefault();
+            return;
+        }
+        // Project switching with 0-9 works regardless of selection.
+        if (e.key.length === 1 && e.key >= '0' && e.key <= '9' && !e.ctrlKey && !e.metaKey && !e.altKey){
+            switchProject(parseInt(e.key, 10));
+            e.preventDefault();
+            return;
+        }
+        if (!selected) return;
+        const idx = layers.indexOf(selected);
+        if (e.key === 'ArrowUp'){
+            if (idx < layers.length-1){
+                [layers[idx], layers[idx+1]] = [layers[idx+1], layers[idx]];
+                stage.appendChild(selected.el); // bring above
+                // reorder DOM properly
+                reorderDom();
+            }
+            e.preventDefault();
+        } else if (e.key === 'ArrowDown'){
+            if (idx > 0){
+                [layers[idx], layers[idx-1]] = [layers[idx-1], layers[idx]];
+                reorderDom();
+            }
+            e.preventDefault();
+        } else if (e.key === 'Delete' || e.key === 'Backspace' || e.key === 'x' || e.key === 'X'){
+            stage.removeChild(selected.el);
+            layers.splice(idx,1);
+            select(layers[layers.length-1] || null);
+            updateHint();
+            scheduleSave();
+            e.preventDefault();
+        } else if (e.key === 'r' || e.key === 'R'){
+            const angle = (e.shiftKey ? -15 : 15) * Math.PI/180;
+            const cs = selected.corners;
+            const cx = (cs[0].x+cs[1].x+cs[2].x+cs[3].x)/4;
+            const cy = (cs[0].y+cs[1].y+cs[2].y+cs[3].y)/4;
+            const cosA = Math.cos(angle), sinA = Math.sin(angle);
+            for (const c of cs){
+                const dx = c.x - cx, dy = c.y - cy;
+                c.x = cx + dx*cosA - dy*sinA;
+                c.y = cy + dx*sinA + dy*cosA;
+            }
+            refresh(selected);
+            scheduleSave();
+            e.preventDefault();
+        } else if (e.key === 'Escape'){
+            select(null);
+        }
+    });
+
+    function reorderDom(){
+        for (const l of layers) stage.appendChild(l.el);
+        // re-append handles so they remain on top
+        for (const h of handleEls) stage.appendChild(h);
+        if (selected) refresh(selected);
+    }
+
+    // Click on empty stage deselects
+    stage.addEventListener('pointerdown', e=>{
+        if (e.target === stage) select(null);
+    });
+
+    window.addEventListener('resize', ()=>{
+        applyViewRotation(false);
+        if (selected) refresh(selected);
+    });
+
+    window.addEventListener('storage', e=>{
+        if (e.key === ACTIVE_PROJECT_KEY && e.newValue !== null){
+            const n = parseInt(e.newValue, 10);
+            if (!isNaN(n) && n >= 0 && n <= 9 && n !== currentProject){
+                if (saveTimer){ clearTimeout(saveTimer); saveTimer = null; }
+                clearStage();
+                currentProject = n;
+                projectIndicator.textContent = String(n);
+                loadState(false);
+            }
+            return;
+        }
+        if (e.key === storageKeyFor(currentProject)){
+            syncStateFromStorage();
+        }
+    });
+
+    // Persist transformations after drag/zoom/reorder via pointerup and keys.
+    window.addEventListener('pointerup', ()=>scheduleSave());
+    window.addEventListener('wheel', ()=>scheduleSave(), {passive:true});
+
+    // Determine initial active project from storage.
+    try {
+        const last = localStorage.getItem(ACTIVE_PROJECT_KEY);
+        if (last !== null){
+            const n = parseInt(last, 10);
+            if (!isNaN(n) && n >= 0 && n <= 9) currentProject = n;
+        }
+    } catch(_){}
+    projectIndicator.textContent = String(currentProject);
+    loadState();
+})();
+</script>
+</body>
+</html>
