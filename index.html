@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>PaintCast - Image Composition</title>
+<title>CanvasProjection - Image Composition</title>
 <style>
     html, body {
         margin: 0;
@@ -329,8 +329,8 @@
         ];
     }
 
-    const STORAGE_PREFIX = 'paintcast.state.v1';
-    const ACTIVE_PROJECT_KEY = 'paintcast.activeProject';
+    const STORAGE_PREFIX = 'canvasprojection.state.v1';
+    const ACTIVE_PROJECT_KEY = 'canvasprojection.activeProject';
     let currentProject = 1;
     const projectIndicator = document.getElementById('project-indicator');
     function storageKeyFor(n){ return STORAGE_PREFIX + '.p' + n; }
@@ -359,7 +359,7 @@
     // heavy blobs in IDB; loads from localStorage still work as a
     // fallback for legacy data.
     // ------------------------------------------------------------------
-    const IDB_NAME = 'paintcast';
+    const IDB_NAME = 'canvasprojection';
     const IDB_STORE = 'blobs';
     let idbPromise = null;
     function openIdb(){
@@ -415,7 +415,7 @@
             if (l._blobSaved) continue;
             const id = l.blobId, src = l.src, layerRef = l;
             promises.push(idbPut(id, src).then(()=>{ layerRef._blobSaved = true; anyAssigned = true; })
-                .catch(err=>{ console.error('PaintCast: failed to store image blob in IndexedDB', err); }));
+                .catch(err=>{ console.error('CanvasProjection: failed to store image blob in IndexedDB', err); }));
         }
         if (promises.length){
             Promise.all(promises).then(()=>{ if (anyAssigned) scheduleSave(); });
@@ -460,7 +460,7 @@
             } catch(err2){
                 lastSaveError = err2;
                 updateSaveStatus(err2);
-                console.error('PaintCast: failed to save project', currentProject, err2);
+                console.error('CanvasProjection: failed to save project', currentProject, err2);
             }
         }
     }
@@ -559,7 +559,7 @@
                 if (saveAfterLoad) scheduleSave();
             }
         }).catch(err => {
-            console.error('PaintCast: failed to load project', currentProject, err);
+            console.error('CanvasProjection: failed to load project', currentProject, err);
             restoring = false;
         });
     }

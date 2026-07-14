@@ -1,6 +1,6 @@
-# PaintCast
+# CanvasProjection
 
-PaintCast is a small browser tool for projecting source images, references, and sketches onto a physical canvas while painting. It lets you compose one or more images, move and deform them until they line up with your canvas or subject, and then cast the browser tab to a projector.
+CanvasProjection is a small browser tool for projecting source images, references, and sketches onto a physical canvas while painting. It lets you compose one or more images, move and deform them until they line up with your canvas or subject, and then cast the browser tab to a projector.
 
 The app is a single static HTML file. No server, install step, account, or build process is required.
 
@@ -74,7 +74,7 @@ Rotated cast tabs are fully functional.
 
 ## Local Storage
 
-PaintCast saves data only in your browser:
+CanvasProjection saves data only in your browser:
 
 - Project metadata, layer positions, and project slot state are stored in localStorage.
 - Image data is stored in IndexedDB to avoid localStorage size limits.
@@ -84,5 +84,5 @@ No project data is uploaded anywhere.
 ## Notes
 
 - Browser storage is per browser profile and per local file origin. Moving the file or changing browsers may create a separate storage area.
-- If browser storage is full, PaintCast shows an on-screen warning.
+- If browser storage is full, CanvasProjection shows an on-screen warning.
 - Because this is a projection tool, final alignment should always be checked against the physical canvas or surface.
